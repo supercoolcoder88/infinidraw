@@ -13,6 +13,7 @@ import {
   snap,
   textSize,
   type Box,
+  type Colors,
   type Point,
   type Shape,
   type View,
@@ -40,7 +41,13 @@ const NUDGE: Record<string, [number, number]> = {
 type Drag = { before: Shape[]; down: Point; last: Point } & (
   | { kind: 'pan'; moves: (Point & { t: number })[] }
   | { kind: 'area'; area: Box }
-  | { kind: 'move'; ids: string[]; guides: [Point, Point][] }
+  | {
+      kind: 'move';
+      ids: string[];
+      guides: [Point, Point][];
+      box: Box;
+      others: Shape[];
+    }
   | { kind: 'draw' | 'resize'; id: string; handle: Point }
 );
 
@@ -140,6 +147,13 @@ export function App() {
   const clipboard = useRef<Shape[]>([]);
   const pointer = useRef<{ clientX: number; clientY: number }>(null);
   const motion = useRef(0);
+  const colors = useRef<Colors>(undefined);
+  const zooming = useRef<{
+    k: number;
+    x: number;
+    y: number;
+    zoomBy: typeof zoomBy;
+  }>(undefined);
 
   // The rectangles we are inside, outermost first, and the shapes of the innermost.
   const trail: Shape[] = [];
@@ -228,8 +242,7 @@ export function App() {
     files.save(
       JSON.stringify({ type: 'infinidraw', version: 1, shapes: root }),
     );
-  const open = async () => {
-    const text = await files.open();
+  const load = (text?: string) => {
     if (!text) return;
     const file = JSON.parse(text);
     if (file.type !== 'infinidraw') return alert('Not an infinidraw file');
@@ -238,6 +251,7 @@ export function App() {
     setRoot(file.shapes);
     go([], { x: 0, y: 0, zoom: 1 });
   };
+  const open = async () => load(await files.open());
   const go = (to: string[], v: View) => {
     setPath(to);
     setView(v);
@@ -354,31 +368,37 @@ export function App() {
       : { to: id, toSide: side };
   };
 
-  useEffect(
-    () => localStorage.setItem(STORAGE_KEY, JSON.stringify(root)),
-    [root],
-  );
+  // Shapes are saved once a gesture ends, not on every frame of it.
+  useEffect(() => {
+    if (!drag.current) localStorage.setItem(STORAGE_KEY, JSON.stringify(root));
+  }, [root]);
   useEffect(() => localStorage.setItem(PATH_KEY, JSON.stringify(path)), [path]);
   useEffect(() => localStorage.setItem(VIEW_KEY, JSON.stringify(view)), [view]);
+  useEffect(() => void window.files?.launched?.().then(load), []);
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
-    const c = canvas.current!;
-    c.width = c.clientWidth * devicePixelRatio;
-    c.height = c.clientHeight * devicePixelRatio;
     const css = getComputedStyle(document.documentElement);
-    const color = (name: string) => css.getPropertyValue(name).trim();
+    const [ink, accent, surface] = ['--ink', '--accent', '--surface'].map(
+      (name) => css.getPropertyValue(name).trim(),
+    );
+    colors.current = { ink, accent, surface };
+  }, [theme]);
+
+  useEffect(() => {
+    const c = canvas.current!;
+    const ctx = c.getContext('2d')!;
+    const w = Math.floor(c.clientWidth * devicePixelRatio);
+    const h = Math.floor(c.clientHeight * devicePixelRatio);
+    // Resizing reallocates the canvas, so it only happens when the size changes.
+    if (c.width !== w || c.height !== h) [c.width, c.height] = [w, h];
+    else ctx.reset();
     const d = drag.current;
-    const colors = {
-      ink: color('--ink'),
-      accent: color('--accent'),
-      surface: color('--surface'),
-    };
     draw(
-      c.getContext('2d')!,
+      ctx,
       shapes,
       view,
-      colors,
+      colors.current!,
       selection,
       editing?.id,
       d?.kind === 'area' ? d.area : undefined,
@@ -516,7 +536,19 @@ export function App() {
       if (!s)
         drag.current = { ...base, kind: 'area', area: { ...p, w: 0, h: 0 } };
       else if (ids.includes(s.id))
-        drag.current = { ...base, kind: 'move', ids, guides: [] };
+        drag.current = {
+          ...base,
+          kind: 'move',
+          ids,
+          guides: [],
+          box: extent(
+            shapes.filter((t) => ids.includes(t.id)),
+            0,
+          ),
+          others: shapes.filter(
+            (t) => t.type !== 'arrow' && !ids.includes(t.id),
+          ),
+        };
     }
   };
 
@@ -555,13 +587,6 @@ export function App() {
       return redraw();
     }
     if (d.kind === 'move') {
-      const box = extent(
-        d.before.filter((s) => d.ids.includes(s.id)),
-        0,
-      );
-      const others = d.before.filter(
-        (s) => s.type !== 'arrow' && !d.ids.includes(s.id),
-      );
       const off = {
         x: (e.clientX - d.down.x) / view.zoom,
         y: (e.clientY - d.down.y) / view.zoom,
@@ -569,8 +594,8 @@ export function App() {
       const n = e.altKey
         ? { x: 0, y: 0, guides: [] }
         : snap(
-            { ...box, x: box.x + off.x, y: box.y + off.y },
-            others,
+            { ...d.box, x: d.box.x + off.x, y: d.box.y + off.y },
+            d.others,
             6 / view.zoom,
           );
       d.guides = n.guides;
@@ -665,9 +690,17 @@ export function App() {
 
   const onWheel = (e: React.WheelEvent) => {
     stop();
-    if (e.ctrlKey || e.metaKey)
-      flushSync(() => zoomBy(Math.exp(-e.deltaY / 300), e.clientX, e.clientY));
-    else setView((v) => ({ ...v, x: v.x - e.deltaX, y: v.y - e.deltaY }));
+    if (!e.ctrlKey && !e.metaKey)
+      return setView((v) => ({ ...v, x: v.x - e.deltaX, y: v.y - e.deltaY }));
+    // Trackpads fire many zoom events per frame, they are applied once per frame.
+    const k = (zooming.current?.k ?? 1) * Math.exp(-e.deltaY / 300);
+    if (!zooming.current)
+      requestAnimationFrame(() => {
+        const z = zooming.current!;
+        zooming.current = undefined;
+        flushSync(() => z.zoomBy(z.k, z.x, z.y));
+      });
+    zooming.current = { k, x: e.clientX, y: e.clientY, zoomBy };
   };
 
   const onContextMenu = (e: React.MouseEvent) => {

@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { route, type Shape } from './shapes';
+import { draw, route, type Shape } from './shapes';
 
 const arrow = (w: number, h: number, elbow = true): Shape => ({
   id: 'a',
@@ -44,4 +44,41 @@ it('routes a straight arrow end to end', () => {
     { x: 0, y: 0 },
     { x: 200, y: 100 },
   ]);
+});
+
+it('draws only shapes that reach into view, counting labels that spill past their rectangle', () => {
+  const drawn: string[] = [];
+  const ctx = new Proxy(
+    { canvas: { width: 100, height: 100 } },
+    {
+      get: (t, k) =>
+        Reflect.get(t, k) ??
+        ((text: string) => k === 'fillText' && drawn.push(text)),
+    },
+  ) as never;
+  const rect = (text: string, x: number, w: number): Shape => ({
+    ...arrow(w, 30, false),
+    id: text,
+    type: 'rect',
+    x,
+    y: 10,
+    text,
+  });
+  draw(
+    ctx,
+    [
+      rect('edge', -50, 60),
+      rect('gone', 200, 60),
+      rect('a label long enough to spill into view', -150, 20),
+    ],
+    { x: 0, y: 0, zoom: 1 },
+    { ink: '', accent: '', surface: '' },
+    [],
+    undefined,
+    undefined,
+    undefined,
+    [],
+    1,
+  );
+  expect(drawn).toEqual(['edge', 'a label long enough to spill into view']);
 });

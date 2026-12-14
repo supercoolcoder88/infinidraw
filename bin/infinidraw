@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+dir="$HOME/.local/share/infinidraw"
+app=("$dir"/out/infinidraw-linux-*/infinidraw)
+
+case "${1:-}" in
+  update) exec "$dir/install.sh" ;;
+  uninstall)
+    rm -f "$HOME/.local/bin/infinidraw" "$HOME/.local/share/applications/infinidraw.desktop" \
+      "$HOME/.local/share/mime/packages/infinidraw.xml"
+    rm -rf "$dir"
+    echo "Uninstalled." ;;
+  *)
+    [ -x "${app[0]}" ] || { echo "Infinidraw is not built, run 'infinidraw update'." >&2; exit 1; }
+    setsid -f "${app[0]}" "$@" >/dev/null 2>&1 ;;
+esac

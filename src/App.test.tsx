@@ -6,6 +6,7 @@ import {
   render,
   screen,
 } from '@testing-library/react';
+import { readFileSync } from 'node:fs';
 import { beforeEach, expect, it, vi } from 'vitest';
 import { App } from './App';
 import { route } from './shapes';
@@ -176,6 +177,7 @@ it('deletes the selected shape, then undoes and redoes it', () => {
 
 it('keeps shapes under the pointer when zooming and panning', () => {
   fireEvent.wheel(canvas(), { ...at(100, 100), deltaY: -300, ctrlKey: true });
+  frames(16);
   fireEvent.wheel(canvas(), { deltaX: 40, deltaY: 40 });
   drawRectangle();
   drag([200, 150], [210, 150]);
@@ -377,8 +379,10 @@ const onScreen = (s: { x: number; y: number; w: number; h: number }) => {
 // key is the shifted digit on AZERTY-like layouts, a symbol on US ones.
 const fit = (digit: string, key = '!') =>
   fireEvent.keyDown(window, { key, code: `Digit${digit}`, shiftKey: true });
-const zoomInto = (x: number, y: number, deltaY = -900) =>
+const zoomInto = (x: number, y: number, deltaY = -900) => {
   fireEvent.wheel(canvas(), { ...at(x, y), deltaY, ctrlKey: true });
+  frames(16);
+};
 const location = () => screen.queryByLabelText('Breadcrumb')?.textContent;
 const label = (text: string) => {
   fireEvent.doubleClick(canvas(), at(200, 150));
@@ -589,6 +593,42 @@ it('saves the drawing to a file and opens it back, undoably', async () => {
   ctrl('z');
   expect(saved()).toEqual([]);
 });
+
+it('opens the file it was launched with', async () => {
+  const shapes = [
+    { id: 'a', type: 'rect', x: 7, y: 7, w: 10, h: 10, text: '' },
+  ];
+  Object.assign(window, {
+    files: {
+      launched: async () => JSON.stringify({ type: 'infinidraw', shapes }),
+    },
+  });
+  cleanup();
+  render(<App />);
+  await vi.waitFor(() => expect(saved()).toMatchObject([{ x: 7 }]));
+  Object.assign(window, { files: {} });
+});
+
+// Fixtures are never edited: a format change that breaks one breaks users' saved files.
+it.each(['v1'])(
+  'still opens %s files and saves them back unchanged',
+  async (v) => {
+    const old = readFileSync(`src/fixtures/${v}.infinidraw`, 'utf8');
+    let file = '';
+    Object.assign(window, {
+      files: {
+        open: async () => old,
+        save: async (t: string) => void (file = t),
+      },
+    });
+    ctrl('o');
+    await vi.waitFor(() => expect(saved()).toHaveLength(3));
+    ctrl('s');
+    expect(JSON.parse(file).shapes).toEqual(JSON.parse(old).shapes);
+    drag([150, 150], [150, 350]);
+    expect(saved()[0]).toMatchObject({ y: 300, children: [{ text: 'inner' }] });
+  },
+);
 
 it('refuses to open a file that is not an infinidraw file', async () => {
   window.alert = vi.fn();

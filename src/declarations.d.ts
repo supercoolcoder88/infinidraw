@@ -3,4 +3,5 @@ declare module '*.css';
 declare var files: {
   save: (text: string) => Promise<void>;
   open: () => Promise<string | undefined>;
+  launched: () => Promise<string | undefined>;
 };

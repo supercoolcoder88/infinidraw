@@ -23,6 +23,8 @@ ipcMain.handle('open', async () => {
   const { filePaths } = await dialog.showOpenDialog({ filters });
   return filePaths[0] && readFile(filePaths[0], 'utf8');
 });
+const launched = process.argv.find((a) => a.endsWith('.infinidraw'));
+ipcMain.handle('launched', () => launched && readFile(launched, 'utf8'));
 
 const createWindow = () => {
   // Create the browser window.

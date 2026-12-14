@@ -52,24 +52,37 @@ export const extent = (shapes: Shape[], pad = PAD) => {
   };
 };
 
+// Shapes and their arrays are never mutated, so lookups and frames are cached per object.
+const targets = new WeakMap<Shape[], Map<string | undefined, Shape>>();
+const target = (shapes: Shape[], id?: string) => {
+  if (!targets.has(shapes))
+    targets.set(
+      shapes,
+      new Map(shapes.filter((s) => s.type !== 'arrow').map((s) => [s.id, s])),
+    );
+  return targets.get(shapes)!.get(id);
+};
+const frames = new WeakMap<Shape, { k: number; x: number; y: number }>();
+
 // A rectangle's inner canvas sits on its face, below its label: parent = frame + inner * k.
 export const frame = (s: Shape) => {
+  if (frames.has(s)) return frames.get(s)!;
   const b = bounds(s);
   const top = s.text ? s.text.split('\n').length * LINE + 8 : 0;
   const h = Math.max(b.h - top, 1);
   const c = extent(s.children ?? []);
   const k = Math.min((b.w || 1) / Math.max(c.w, 2000), h / c.h);
-  return {
+  const f = {
     k,
     x: b.x + b.w / 2 - (c.x + c.w / 2) * k,
     y: b.y + top + h / 2 - (c.y + c.h / 2) * k,
   };
+  frames.set(s, f);
+  return f;
 };
 
 // A bound arrow end sits just outside the middle of its shape's side that faces the other end.
 export const connect = (shapes: Shape[]) => {
-  const find = (id?: string) =>
-    shapes.find((s) => s.id === id && s.type !== 'arrow');
   const centre = (s?: Shape) => {
     const b = s && bounds(s);
     return b && { x: b.x + b.w / 2, y: b.y + b.h / 2 };
@@ -85,8 +98,8 @@ export const connect = (shapes: Shape[]) => {
   };
   return shapes.map((s) => {
     if (s.type !== 'arrow' || !(s.from || s.to)) return s;
-    const a = find(s.from);
-    const b = find(s.to);
+    const a = target(shapes, s.from);
+    const b = target(shapes, s.to);
     const start = centre(a) ?? { x: s.x, y: s.y };
     const end = centre(b) ?? { x: s.x + s.w, y: s.y + s.h };
     const ends = (sideways?: boolean, toSideways = sideways) => [
@@ -180,7 +193,7 @@ export const route = (s: Shape, shapes: Shape[] = []): Point[] => {
   const b = { x: s.x + s.w, y: s.y + s.h };
   if (!s.elbow || !s.w || !s.h) return [a, b];
   const sideways = (p: Point, id?: string) => {
-    const o = shapes.find((t) => t.id === id);
+    const o = target(shapes, id);
     const r = o && bounds(o);
     return r ? p.x < r.x || p.x > r.x + r.w : Math.abs(s.w) >= Math.abs(s.h);
   };
@@ -195,15 +208,13 @@ export const route = (s: Shape, shapes: Shape[] = []): Point[] => {
 };
 
 export const hit = (s: Shape, p: Point, tolerance: number, shapes: Shape[]) => {
-  if (s.type !== 'arrow') {
-    const b = bounds(s);
-    return (
-      p.x >= b.x - tolerance &&
-      p.x <= b.x + b.w + tolerance &&
-      p.y >= b.y - tolerance &&
-      p.y <= b.y + b.h + tolerance
-    );
-  }
+  const b = bounds(s);
+  const near =
+    p.x >= b.x - tolerance &&
+    p.x <= b.x + b.w + tolerance &&
+    p.y >= b.y - tolerance &&
+    p.y <= b.y + b.h + tolerance;
+  if (s.type !== 'arrow' || !near) return near;
   const points = route(s, shapes);
   return points.slice(1).some((b, i) => {
     const a = points[i];
@@ -220,9 +231,23 @@ function paint(
   shapes: Shape[],
   ink: string,
   scale: number,
+  visible: Box,
   editingId?: string,
 ) {
   for (const s of shapes) {
+    const b = bounds(s);
+    const lines = s.text.split('\n');
+    // Skip shapes off-screen, with room for strokes, arrowheads and text wider or taller than the shape.
+    const mx =
+      16 + Math.max(0, ...lines.map((l) => l.length * FONT * 0.6 - b.w));
+    const my = 16 + Math.max(0, lines.length * LINE - b.h);
+    if (
+      b.x - mx > visible.x + visible.w ||
+      b.x + b.w + mx < visible.x ||
+      b.y - my > visible.y + visible.h ||
+      b.y + b.h + my < visible.y
+    )
+      continue;
     ctx.strokeStyle = ctx.fillStyle = s.color ?? ink;
     const points = route(s, shapes);
     const [prev, end] = points.slice(-2);
@@ -247,18 +272,21 @@ function paint(
       ctx.stroke();
     }
 
-    const b = bounds(s);
     if (s.children?.length && b.w * scale > 8) {
       const f = frame(s);
       ctx.save();
       ctx.translate(f.x, f.y);
       ctx.scale(f.k, f.k);
-      paint(ctx, s.children, ink, scale * f.k);
+      paint(ctx, s.children, ink, scale * f.k, {
+        x: (visible.x - f.x) / f.k,
+        y: (visible.y - f.y) / f.k,
+        w: visible.w / f.k,
+        h: visible.h / f.k,
+      });
       ctx.restore();
     }
 
     if (s.id === editingId) continue;
-    const lines = s.text.split('\n');
     const centred = s.type === 'rect';
     ctx.textAlign = centred ? 'center' : 'left';
     lines.forEach((line, i) =>
@@ -292,7 +320,19 @@ export function draw(
   ctx.lineCap = ctx.lineJoin = 'round';
   ctx.font = `${FONT}px 'JetBrains Mono'`;
   ctx.textBaseline = 'middle';
-  paint(ctx, shapes, colors.ink, scale, editingId);
+  paint(
+    ctx,
+    shapes,
+    colors.ink,
+    scale,
+    {
+      x: -view.x / view.zoom,
+      y: -view.y / view.zoom,
+      w: ctx.canvas.width / scale,
+      h: ctx.canvas.height / scale,
+    },
+    editingId,
+  );
 
   ctx.strokeStyle = colors.accent;
   ctx.fillStyle = colors.surface;
