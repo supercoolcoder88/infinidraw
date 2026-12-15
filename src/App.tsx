@@ -1,14 +1,18 @@
 import { useEffect, useReducer, useRef, useState } from 'react';
 import {
   bounds,
+  caretAt,
   connect,
   draw,
   exportPng,
   extent,
+  FONT,
   frame,
+  grow,
   handles,
   hit,
   LINE,
+  onGlyph,
   sideAt,
   snap,
   textSize,
@@ -87,7 +91,9 @@ const nest = (
 ): Shape[] =>
   id
     ? level.map((s) =>
-        s.id === id ? { ...s, children: nest(s.children ?? [], rest, f) } : s,
+        s.id === id
+          ? grow({ ...s, children: nest(s.children ?? [], rest, f) })
+          : s,
       )
     : f(level);
 // Copied arrows stay bound only to shapes copied with them.
@@ -129,7 +135,11 @@ export function App() {
       (matchMedia?.('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'),
   );
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
-  const [editing, setEditing] = useState<{ id: string; before: Shape[] }>();
+  const [editing, setEditing] = useState<{
+    id: string;
+    before: Shape[];
+    caret: number;
+  }>();
   const [view, setView] = useState<View>(() =>
     JSON.parse(localStorage.getItem(VIEW_KEY) ?? '{"x":0,"y":0,"zoom":1}'),
   );
@@ -147,6 +157,8 @@ export function App() {
   const clipboard = useRef<Shape[]>([]);
   const pointer = useRef<{ clientX: number; clientY: number }>(null);
   const motion = useRef(0);
+  // The view each level was left from when a rectangle was opened, so stepping out returns there.
+  const back = useRef<(View | undefined)[]>([]);
   const colors = useRef<Colors>(undefined);
   const zooming = useRef<{
     k: number;
@@ -258,6 +270,7 @@ export function App() {
     setSelectedIds([]);
   };
   const enter = (s: Shape, v: View) => {
+    back.current.length = ids.length;
     const f = frame(s);
     go([...ids, s.id], {
       zoom: v.zoom * f.k,
@@ -267,10 +280,23 @@ export function App() {
   };
   const fill = (s: Shape, pick: (...n: number[]) => number) =>
     pick(innerWidth / (Math.abs(s.w) || 1), innerHeight / (Math.abs(s.h) || 1));
+  const zoomInto = (s: Shape) => {
+    const to = centred(s, fill(s, Math.max));
+    const from = view;
+    animate(view, to, () => {
+      enter(s, to);
+      back.current[ids.length] = from;
+    });
+  };
   const leaveTo = (depth: number) => {
     const from = trail.slice(depth).reduceRight((v, s) => outside(s, v), view);
+    const to = back.current[depth];
+    back.current.length = depth;
     go(ids.slice(0, depth), from);
-    animate(from, centred(trail[depth], fill(trail[depth], Math.min) / 2));
+    animate(
+      from,
+      to ?? centred(trail[depth], fill(trail[depth], Math.min) / 2),
+    );
   };
   const stop = () => cancelAnimationFrame(motion.current);
   // Runs step with the elapsed ms on every frame for as long as it returns true.
@@ -413,7 +439,11 @@ export function App() {
 
   useEffect(() => {
     addEventListener('resize', redraw);
-    document.fonts.ready.then(redraw);
+    // The bold face is only fetched once used, so load it up front for titles.
+    Promise.all([
+      document.fonts.ready,
+      document.fonts.load(`bold ${FONT}px 'JetBrains Mono'`),
+    ]).then(redraw);
     return () => removeEventListener('resize', redraw);
   }, []);
 
@@ -522,6 +552,8 @@ export function App() {
     } else if (!e.shiftKey && selected && handleAt(selected, p)) {
       const handle = handleAt(selected, p)!;
       drag.current = { ...base, kind: 'resize', id: selected.id, handle };
+    } else if (!e.shiftKey && shapes.some((s) => onGlyph(s, p))) {
+      zoomInto(shapes.find((s) => onGlyph(s, p))!);
     } else {
       const s = shapeAt(p);
       let ids = e.shiftKey ? selectedIds : [];
@@ -569,9 +601,11 @@ export function App() {
                 : handle.x === handle.y
                   ? 'nwse-resize'
                   : 'nesw-resize'
-              : shapeAt(p)
-                ? 'move'
-                : 'default',
+              : shapes.some((s) => onGlyph(s, p))
+                ? 'pointer'
+                : shapeAt(p)
+                  ? 'move'
+                  : 'default',
       );
     }
     const dx = e.clientX - d.last.x;
@@ -609,7 +643,7 @@ export function App() {
     setShapes((all) =>
       all.map((s) => {
         if (s.id !== d.id) return s;
-        return {
+        return grow({
           ...s,
           x: f.x ? s.x : p.x,
           y: f.y ? s.y : p.y,
@@ -617,7 +651,7 @@ export function App() {
           h: f.y ? p.y - s.y : s.y + s.h - p.y,
           ...(s.type === 'arrow' &&
             bind(f.x ? 'to' : 'from', p, e.altKey, f.x ? s.from : s.to)),
-        };
+        });
       }),
     );
   };
@@ -685,7 +719,7 @@ export function App() {
       setShapes([...shapes, s]);
     }
     setSelectedIds([s.id]);
-    setEditing({ id: s.id, before: shapes });
+    setEditing({ id: s.id, before: shapes, caret: caretAt(s, p) });
   };
 
   const onWheel = (e: React.WheelEvent) => {
@@ -713,15 +747,7 @@ export function App() {
   const menus = {
     shape: [
       ...(selected?.type === 'rect'
-        ? [
-            {
-              label: 'Enter',
-              run: () => {
-                const to = centred(selected, fill(selected, Math.max));
-                animate(view, to, () => enter(selected, to));
-              },
-            },
-          ]
+        ? [{ label: 'Enter', run: () => zoomInto(selected) }]
         : []),
       { label: 'Duplicate', keys: 'Ctrl+D', run: duplicate },
       { label: 'Bring to front', run: () => reorder(true) },
@@ -765,7 +791,7 @@ export function App() {
     <div onPointerMove={onPointerMove} onPointerUp={onPointerUp}>
       <canvas
         ref={canvas}
-        className="h-screen w-screen bg-[radial-gradient(circle,var(--dot)_1px,transparent_1px)]"
+        className="h-screen w-screen bg-[linear-gradient(var(--grid)_1px,transparent_1px),linear-gradient(90deg,var(--grid)_1px,transparent_1px)]"
         style={{
           cursor: toolCursor,
           backgroundSize: `${24 * view.zoom}px ${24 * view.zoom}px`,
@@ -841,11 +867,16 @@ export function App() {
         <TextEditor
           shape={edited}
           view={view}
+          caret={editing!.caret}
           onChange={(text) =>
             setShapes(
               shapes.map((s) =>
                 s === edited
-                  ? { ...s, text, ...(s.type === 'text' && textSize(text)) }
+                  ? grow({
+                      ...s,
+                      text,
+                      ...(s.type === 'text' && textSize(text)),
+                    })
                   : s,
               ),
             )

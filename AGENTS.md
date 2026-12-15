@@ -8,6 +8,8 @@ Infinidraw is a blank canvas drawing application heavily inspired by excalidraw.
 - Avoid multi-line comments. Comments should be sparingly used only to let the reader understand important breakpoints in the code.
 - Use Behaviour driven tests.
 - Sparingly use unit tests for strict edge cases or when end-to-end tests will be costly. Ultimately, prefer end-to-end tests when testing consumer facing functions and behaviours.
+- When a UI change alters how the app looks, always update the ui-review screenshot baselines in the same change (`node scripts/ui.mjs snapshots <name> --update`).
+- Before working on a feature, read its file in `features/<domain>/<feature>.md`. After any change to a feature, update the feature map by following the update-feature-map skill (`~/.agents/skills/update-feature-map/SKILL.md`): short one-line entries, and ask the user to confirm any new major assumption (they can reply "skip" to accept it as drafted).
 
 # Styling
 

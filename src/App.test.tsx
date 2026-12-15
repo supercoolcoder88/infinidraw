@@ -18,7 +18,7 @@ HTMLCanvasElement.prototype.getContext = (() =>
     { get: (t, k) => Reflect.get(t, k) ?? (() => {}) },
   )) as never;
 Object.defineProperty(document, 'fonts', {
-  value: { ready: Promise.resolve() },
+  value: { ready: Promise.resolve(), load: vi.fn(() => Promise.resolve([])) },
 });
 
 const canvas = () => document.querySelector('canvas')!;
@@ -139,6 +139,19 @@ it('locks a connected arrow end to the middle of the facing side', () => {
   expect(saved()[1]).toMatchObject({ x: 304, y: 150, w: 196, h: 80 });
 });
 
+it('spreads arrow ends that share a side evenly along it', () => {
+  drawRectangle();
+  fireEvent.keyDown(window, { key: 'a' });
+  drag([500, 140], [250, 150]);
+  fireEvent.keyDown(window, { key: 'a' });
+  drag([250, 150], [500, 160]);
+  const [, into, out] = saved();
+  expect(into.x + into.w).toBe(304);
+  expect(into.y + into.h).toBeCloseTo(100 + 100 / 3);
+  expect(out).toMatchObject({ x: 304 });
+  expect(out.y).toBeCloseTo(100 + 200 / 3);
+});
+
 it('labels a rectangle on double click and keeps it after a restart', () => {
   drawRectangle();
   fireEvent.doubleClick(canvas(), at(200, 150));
@@ -150,6 +163,80 @@ it('labels a rectangle on double click and keeps it after a restart', () => {
   render(<App />);
   fireEvent.doubleClick(canvas(), at(200, 150));
   expect(screen.getByRole('textbox')).toHaveProperty('value', 'api');
+});
+
+const label = (text: string) => {
+  fireEvent.doubleClick(canvas(), at(200, 150));
+  fireEvent.change(screen.getByRole('textbox'), { target: { value: text } });
+  fireEvent.blur(screen.getByRole('textbox'));
+};
+
+it('grows a rectangle taller to fit a long label, but never shrinks it', () => {
+  drawRectangle();
+  label('api');
+  expect(saved()[0]).toMatchObject({ y: 100, h: 100 });
+  label('word '.repeat(24).trim());
+  expect(saved()[0]).toMatchObject({ y: 100, h: 6 * 20 + 8 });
+});
+
+it('grows a rectangle drawn bottom-up from its bottom edge', () => {
+  fireEvent.click(screen.getByLabelText('Rectangle'));
+  drag([300, 200], [100, 100]);
+  label('word '.repeat(24).trim());
+  expect(saved()[0]).toMatchObject({ y: 228, h: -128 });
+});
+
+it('grows a labelled rectangle when it is resized too narrow for its label', () => {
+  drawRectangle();
+  label('a b c d e f');
+  drag([300, 200], [136, 200]);
+  expect(saved()[0]).toMatchObject({ w: 36, h: 128 });
+});
+
+it('wraps the rectangle label editor at the box width, but not free text', () => {
+  drawRectangle();
+  fireEvent.doubleClick(canvas(), at(200, 150));
+  const box = screen.getByRole('textbox');
+  expect(box.className).toContain('whitespace-pre-wrap');
+  expect(box.style.width).toBe('184px');
+  fireEvent.blur(box);
+  fireEvent.doubleClick(canvas(), at(400, 400));
+  expect(screen.getByRole('textbox').className).toMatch(
+    /whitespace-pre\b(?!-)/,
+  );
+});
+
+it('loads the bold font before drawing the canvas', () => {
+  expect(document.fonts.load).toHaveBeenCalledWith(
+    "bold 16px 'JetBrains Mono'",
+  );
+});
+
+const bold = () =>
+  [...document.querySelectorAll('b')].map((b) => b.textContent);
+
+it('shows the title of a label in bold while editing it', () => {
+  drawRectangle();
+  fireEvent.doubleClick(canvas(), at(200, 150));
+  const box = screen.getByRole('textbox');
+  fireEvent.change(box, { target: { value: 'Title\nsome description' } });
+  expect(bold()).toEqual(['Title']);
+  expect(box.parentElement!.textContent).toContain('some description');
+  fireEvent.change(box, { target: { value: 'api\nserver' } });
+  expect(bold()).toEqual(['api']);
+  fireEvent.change(box, { target: { value: 'just a title' } });
+  expect(bold()).toEqual(['just a title']);
+  fireEvent.keyDown(box, { key: 'Escape' });
+  expect(document.activeElement).not.toBe(box);
+  expect(saved()[0].text).toBe('just a title');
+});
+
+it('never shows free text in bold while editing it', () => {
+  fireEvent.doubleClick(canvas(), at(400, 400));
+  fireEvent.change(screen.getByRole('textbox'), {
+    target: { value: 'Title\nmore' },
+  });
+  expect(bold()).toEqual([]);
 });
 
 it('adds free text on double clicking the empty canvas', () => {
@@ -384,11 +471,6 @@ const zoomInto = (x: number, y: number, deltaY = -900) => {
   frames(16);
 };
 const location = () => screen.queryByLabelText('Breadcrumb')?.textContent;
-const label = (text: string) => {
-  fireEvent.doubleClick(canvas(), at(200, 150));
-  fireEvent.change(screen.getByRole('textbox'), { target: { value: text } });
-  fireEvent.blur(screen.getByRole('textbox'));
-};
 
 it('goes inside a rectangle by zooming into it and back out by zooming out', () => {
   drawRectangle();
@@ -408,6 +490,42 @@ it('goes inside a rectangle by zooming into it and back out by zooming out', () 
   fireEvent.click(screen.getByLabelText('Rectangle'));
   drag([10, 10], [400, 400]);
   expect(saved()).toHaveLength(2);
+});
+
+it('zooms into a box with content however much text it has, and back out', () => {
+  drawRectangle();
+  label('api');
+  zoomInto(200, 150);
+  drawRectangle();
+  zoomInto(200, 150, 300);
+  label('api\n' + 'a long description of the service '.repeat(12));
+  const outer = parseInt(zoom());
+  zoomInto(200, 150);
+  expect(location()).toBe('Home/api');
+  expect(parseInt(zoom())).toBeGreaterThan(outer);
+  zoomInto(200, 150, 1500);
+  expect(location()).toBeUndefined();
+});
+
+it('makes room for the content glyph once a full box gets content', () => {
+  drawRectangle();
+  label('a\nb\nc\nd\ne');
+  expect(saved()[0].h).toBe(5 * 20 + 8);
+  zoomInto(200, 150);
+  drawRectangle();
+  expect(saved()[0].h).toBe(5 * 20 + 48);
+});
+
+it('centres the label editor of a box with content like any other box', () => {
+  drawRectangle();
+  zoomInto(200, 150);
+  drawRectangle();
+  zoomInto(200, 150, 300);
+  fireEvent.doubleClick(canvas(), at(200, 150));
+  const box = screen.getByRole('textbox').parentElement!;
+  expect(box.className).toContain('items-center');
+  expect(box.style.alignItems).toBe('');
+  expect(box.style.paddingTop).toBe('');
 });
 
 it('stops at 800% when zooming into empty canvas', () => {
@@ -455,6 +573,58 @@ it('jumps back up through nested rectangles from the breadcrumb', () => {
   expect(view().zoom).toBeCloseTo(Math.min(1024 / 200, 768 / 100) / 2);
   fireEvent.doubleClick(canvas(), at(512, 384));
   expect(screen.getByRole('textbox')).toHaveProperty('value', 'api');
+});
+
+it('puts the caret where a label is double clicked', () => {
+  drawRectangle();
+  label('hello world');
+  fireEvent.doubleClick(canvas(), at(205, 150));
+  expect(screen.getByRole('textbox')).toHaveProperty('selectionStart', 6);
+  fireEvent.blur(screen.getByRole('textbox'));
+  label('ab\ncd');
+  fireEvent.doubleClick(canvas(), at(200, 160));
+  expect(screen.getByRole('textbox')).toHaveProperty('selectionStart', 4);
+});
+
+it('zooms into a rectangle when its content glyph is clicked', () => {
+  drawRectangle();
+  zoomInto(200, 150);
+  drawRectangle();
+  fireEvent.click(screen.getByLabelText('Step out'));
+  frames();
+  expect(location()).toBeUndefined();
+  const v = view();
+  fireEvent.pointerDown(canvas(), at(v.x + 286 * v.zoom, v.y + 186 * v.zoom));
+  frames();
+  expect(location()).toBe('Home/Untitled');
+});
+
+it('steps back out to the view a rectangle was opened from', () => {
+  drawRectangle();
+  zoomInto(200, 150);
+  drawRectangle();
+  fireEvent.click(screen.getByLabelText('Step out'));
+  frames();
+  const before = view();
+  fireEvent.pointerDown(
+    canvas(),
+    at(before.x + 286 * before.zoom, before.y + 186 * before.zoom),
+  );
+  frames();
+  fireEvent.click(screen.getByLabelText('Step out'));
+  frames();
+  expect(view()).toEqual(before);
+});
+
+it('steps out one level with the step out button', () => {
+  drawRectangle();
+  label('api');
+  zoomInto(200, 150);
+  drawRectangle();
+  label('auth');
+  zoomInto(200, 150);
+  fireEvent.click(screen.getByLabelText('Step out'));
+  expect(location()).toBe('Home/api');
 });
 
 it('frames every shape with Shift+1, animating there', () => {

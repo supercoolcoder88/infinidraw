@@ -60,7 +60,7 @@ export function StylePanel(p: {
       {COLORS.map((c) => (
         <button
           key={c.label}
-          className={`${PANEL_BUTTON} before:m-auto before:block before:size-3.5 before:rounded-full before:bg-current`}
+          className={`${PANEL_BUTTON} aria-pressed:bg-hover! before:m-auto before:block before:size-3 before:bg-current aria-pressed:before:outline aria-pressed:before:outline-offset-2 aria-pressed:before:outline-current`}
           style={{ color: c.color ?? 'var(--ink)' }}
           title={c.label}
           aria-label={c.label}

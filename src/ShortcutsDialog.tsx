@@ -33,7 +33,7 @@ export function ShortcutsDialog(p: { onClose: () => void }) {
       <dl
         role="dialog"
         aria-label="Keyboard shortcuts"
-        className={`${SURFACE} top-1/2 left-1/2 -translate-1/2 animate-appear px-4 py-2`}
+        className={`${SURFACE} top-1/2 left-1/2 -translate-1/2 animate-appear px-4 py-2 shadow-panel`}
       >
         {SHORTCUTS.map(([keys, what]) => (
           <div
@@ -41,9 +41,7 @@ export function ShortcutsDialog(p: { onClose: () => void }) {
             className="flex h-8 items-center justify-between gap-8"
           >
             <dt>{what}</dt>
-            <dd className="rounded-sm bg-hover px-1.5 py-0.5 text-muted">
-              {keys}
-            </dd>
+            <dd className="bg-hover px-1.5 py-0.5 text-muted">{keys}</dd>
           </div>
         ))}
       </dl>

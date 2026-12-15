@@ -14,12 +14,11 @@ export type Tool = (typeof TOOLS)[number]['tool'];
 
 export function Toolbar(p: { tool: Tool; onTool: (t: Tool) => void }) {
   return (
-    <div className={`${PANEL} top-3 left-1/2 -translate-x-1/2`}>
+    <div className={`${PANEL} bottom-3 left-1/2 -translate-x-1/2`}>
       {TOOLS.map((t, i) => (
         <button
           key={t.tool}
           className={PANEL_BUTTON}
-          data-key={i + 1}
           title={`${t.label} (${t.key.toUpperCase()} or ${i + 1})`}
           aria-label={t.label}
           aria-pressed={p.tool === t.tool}

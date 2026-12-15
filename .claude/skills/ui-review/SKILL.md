@@ -30,7 +30,7 @@ node scripts/ui.mjs stop                             # kills the app and deletes
 
 1. Run `snapshots` after every UI change. Each prints `ok` or how many pixels changed, and the command exits 1 on any change.
 2. For each changed one, Read `actual.png` and `diff.png` (changed pixels in red over a faded copy) from `/tmp/infinidraw-ui-$UI_SESSION/snapshots/<name>/`.
-3. If the change is unintended, fix the code. If it is intended, show the user `actual.png` and only run `snapshots <name> --update` once they approve.
+3. If the change is unintended, fix the code. If it is intended, run `snapshots <name> --update` and tell the user which baselines changed.
 4. When a new feature adds a UI state, add an entry to `SNAPSHOTS` and run `snapshots <name>` to save its baseline. A missing baseline is saved, not compared.
 
 ## Workflow

@@ -1,5 +1,5 @@
 import { Fragment } from 'react';
-import { PANEL, PANEL_BUTTON } from './Menu';
+import { Icon, PANEL, PANEL_BUTTON } from './Menu';
 import type { Shape } from './shapes';
 
 const name = (s: Shape) => s.text.split('\n')[0] || 'Untitled';
@@ -13,6 +13,14 @@ export function Breadcrumbs(p: {
       className={`${PANEL} top-3 left-[62px] items-center text-muted`}
       aria-label="Breadcrumb"
     >
+      <button
+        className={PANEL_BUTTON}
+        title="Step out"
+        aria-label="Step out"
+        onClick={() => p.onLeave(p.trail.length - 1)}
+      >
+        <Icon d="M12 5l-5 5 5 5" />
+      </button>
       {p.trail.map((s, i) => (
         <Fragment key={s.id}>
           <button

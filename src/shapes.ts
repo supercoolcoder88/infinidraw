@@ -28,8 +28,10 @@ const LIGHT = { ink: '#1c1c1a', accent: '', surface: '#fff' };
 
 export const FONT = 16;
 export const LINE = FONT * 1.25;
+export const INSET = 8;
 const PAD = 24;
 const GAP = 4;
+const GLYPH = 12;
 
 export const bounds = (s: Box) => ({
   x: Math.min(s.x, s.x + s.w),
@@ -64,18 +66,16 @@ const target = (shapes: Shape[], id?: string) => {
 };
 const frames = new WeakMap<Shape, { k: number; x: number; y: number }>();
 
-// A rectangle's inner canvas sits on its face, below its label: parent = frame + inner * k.
+// A rectangle's inner canvas sits on its face: parent = frame + inner * k.
 export const frame = (s: Shape) => {
   if (frames.has(s)) return frames.get(s)!;
   const b = bounds(s);
-  const top = s.text ? s.text.split('\n').length * LINE + 8 : 0;
-  const h = Math.max(b.h - top, 1);
   const c = extent(s.children ?? []);
-  const k = Math.min((b.w || 1) / Math.max(c.w, 2000), h / c.h);
+  const k = Math.min((b.w || 1) / Math.max(c.w, 2000), (b.h || 1) / c.h);
   const f = {
     k,
     x: b.x + b.w / 2 - (c.x + c.w / 2) * k,
-    y: b.y + top + h / 2 - (c.y + c.h / 2) * k,
+    y: b.y + b.h / 2 - (c.y + c.h / 2) * k,
   };
   frames.set(s, f);
   return f;
@@ -96,7 +96,7 @@ export const connect = (shapes: Shape[]) => {
       ? { x: c.x + Math.sign(dx) * (b.w / 2 + GAP), y: c.y }
       : { x: c.x, y: c.y + (dy < 0 ? -1 : 1) * (b.h / 2 + GAP) };
   };
-  return shapes.map((s) => {
+  const next = shapes.map((s) => {
     if (s.type !== 'arrow' || !(s.from || s.to)) return s;
     const a = target(shapes, s.from);
     const b = target(shapes, s.to);
@@ -127,6 +127,42 @@ export const connect = (shapes: Shape[]) => {
       toSide: b && s.toSide,
     };
   });
+  // Ends sharing a side spread evenly along it, ordered by where their other end lies.
+  const sides = new Map<
+    string,
+    { s: Shape; start: boolean; across: boolean; len: number; at: number }[]
+  >();
+  for (const s of next)
+    for (const start of [true, false]) {
+      const o = s.type === 'arrow' && target(shapes, start ? s.from : s.to);
+      if (!o) continue;
+      const r = bounds(o);
+      const p = start ? { x: s.x, y: s.y } : { x: s.x + s.w, y: s.y + s.h };
+      const q = start ? { x: s.x + s.w, y: s.y + s.h } : { x: s.x, y: s.y };
+      const across = p.x < r.x || p.x > r.x + r.w;
+      const key = `${o.id} ${across} ${across ? p.x > r.x : p.y > r.y}`;
+      const end = {
+        s,
+        start,
+        across,
+        len: across ? r.h : r.w,
+        at: across ? q.y : q.x,
+      };
+      sides.set(key, [...(sides.get(key) ?? []), end]);
+    }
+  for (const group of sides.values())
+    if (group.length > 1)
+      group
+        .sort((a, b) => a.at - b.at)
+        .forEach(({ s, start, across, len }, i) => {
+          const d = ((i + 1) / (group.length + 1) - 0.5) * len;
+          const [pos, size] = across
+            ? (['y', 'h'] as const)
+            : (['x', 'w'] as const);
+          if (start) s[pos] += d;
+          s[size] += start ? -d : d;
+        });
+  return next;
 };
 
 // The side of a box nearest p, if it is within reach.
@@ -170,6 +206,69 @@ export const textSize = (text: string) => {
     w: Math.max(...lines.map((l) => l.length)) * FONT * 0.6,
     h: lines.length * LINE,
   };
+};
+
+// Breaks text at spaces, or mid-word when a word alone is too wide, so each line fits width.
+export const wrap = (text: string, width: number) => {
+  const max = Math.max(1, Math.floor(width / (FONT * 0.6)));
+  return text.split('\n').flatMap((paragraph) => {
+    const lines: string[] = [];
+    let line = '';
+    for (const word of paragraph.split(' ')) {
+      const next = line ? `${line} ${word}` : word;
+      if (next.length <= max) {
+        line = next;
+        continue;
+      }
+      if (line) lines.push(line);
+      line = word;
+      for (; line.length > max; line = line.slice(max))
+        lines.push(line.slice(0, max));
+    }
+    return [...lines, line];
+  });
+};
+
+const label = (s: Shape) =>
+  s.type === 'rect'
+    ? wrap(s.text, Math.abs(s.w) - 2 * INSET)
+    : s.text.split('\n');
+
+// The text offset nearest to p, laid out as the canvas draws it in monospace.
+export const caretAt = (s: Shape, p: Point) => {
+  const b = bounds(s);
+  const lines = label(s);
+  const i = Math.round((p.y - b.y - b.h / 2) / LINE + (lines.length - 1) / 2);
+  const row = Math.max(0, Math.min(lines.length - 1, i));
+  let at = 0;
+  for (const line of lines.slice(0, row + 1))
+    at = s.text.indexOf(line, at) + line.length;
+  const line = lines[row];
+  const left =
+    s.type === 'rect' ? b.x + b.w / 2 - (line.length * FONT * 0.6) / 2 : b.x;
+  const col = Math.round((p.x - left) / (FONT * 0.6));
+  return at - line.length + Math.max(0, Math.min(line.length, col));
+};
+
+// The centre of the layers glyph a rectangle with content shows in its bottom-right corner.
+export const glyph = (s: Shape) => {
+  const b = bounds(s);
+  return { x: b.x + b.w - INSET - GLYPH / 2, y: b.y + b.h - INSET - GLYPH / 2 };
+};
+export const onGlyph = (s: Shape, p: Point) =>
+  s.type === 'rect' &&
+  !!s.children?.length &&
+  Math.hypot(p.x - glyph(s).x, p.y - glyph(s).y) <= GLYPH;
+
+// A rectangle grows downwards until its wrapped label fits, clear of the content glyph above and below.
+export const grow = (s: Shape) => {
+  const room = 8 + (s.children?.length ? 2 * (INSET + GLYPH) : 0);
+  const by =
+    s.type === 'rect' && s.text
+      ? label(s).length * LINE + room - Math.abs(s.h)
+      : 0;
+  if (by <= 0) return s;
+  return s.h < 0 ? { ...s, y: s.y + by, h: s.h - by } : { ...s, h: s.h + by };
 };
 
 // Resize handles as fractions of the shape's w and h.
@@ -230,13 +329,12 @@ function paint(
   ctx: CanvasRenderingContext2D,
   shapes: Shape[],
   ink: string,
-  scale: number,
   visible: Box,
   editingId?: string,
 ) {
   for (const s of shapes) {
     const b = bounds(s);
-    const lines = s.text.split('\n');
+    const lines = label(s);
     // Skip shapes off-screen, with room for strokes, arrowheads and text wider or taller than the shape.
     const mx =
       16 + Math.max(0, ...lines.map((l) => l.length * FONT * 0.6 - b.w));
@@ -253,7 +351,7 @@ function paint(
     const [prev, end] = points.slice(-2);
     ctx.setLineDash(s.dotted ? [1, 6] : []);
     ctx.beginPath();
-    if (s.type === 'rect') ctx.roundRect(s.x, s.y, s.w, s.h, 6);
+    if (s.type === 'rect') ctx.roundRect(s.x, s.y, s.w, s.h, 2);
     if (s.type === 'arrow') for (const q of points) ctx.lineTo(q.x, q.y);
     ctx.stroke();
 
@@ -265,40 +363,50 @@ function paint(
       );
       ctx.setLineDash([]);
       ctx.beginPath();
-      for (const a of [angle - 0.45, angle + 0.45]) {
-        ctx.moveTo(end.x, end.y);
+      ctx.moveTo(end.x, end.y);
+      for (const a of [angle - 0.4, angle + 0.4])
         ctx.lineTo(end.x - length * Math.cos(a), end.y - length * Math.sin(a));
-      }
+      ctx.closePath();
+      ctx.fill();
       ctx.stroke();
     }
 
-    if (s.children?.length && b.w * scale > 8) {
-      const f = frame(s);
-      ctx.save();
-      ctx.translate(f.x, f.y);
-      ctx.scale(f.k, f.k);
-      paint(ctx, s.children, ink, scale * f.k, {
-        x: (visible.x - f.x) / f.k,
-        y: (visible.y - f.y) / f.k,
-        w: visible.w / f.k,
-        h: visible.h / f.k,
-      });
-      ctx.restore();
+    // A layers glyph in the bottom-right corner marks a box with content inside.
+    if (s.type === 'rect' && s.children?.length) {
+      const { x } = glyph(s);
+      const y = glyph(s).y - GLYPH / 2 + 3;
+      ctx.setLineDash([]);
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      for (const [dy, up] of [
+        [0, -3],
+        [0, 3],
+        [5, 3],
+      ]) {
+        ctx.moveTo(x - GLYPH / 2, y + dy);
+        ctx.lineTo(x, y + dy + up);
+        ctx.lineTo(x + GLYPH / 2, y + dy);
+      }
+      ctx.stroke();
+      ctx.lineWidth = 2;
     }
 
     if (s.id === editingId) continue;
     const centred = s.type === 'rect';
+    // The first paragraph of a rectangle's label is its title.
+    const title = centred
+      ? wrap(s.text.split('\n')[0], b.w - 2 * INSET).length
+      : 0;
     ctx.textAlign = centred ? 'center' : 'left';
-    lines.forEach((line, i) =>
+    lines.forEach((line, i) => {
+      ctx.font = `${i < title ? 'bold ' : ''}${FONT}px 'JetBrains Mono'`;
       ctx.fillText(
         line,
         centred ? b.x + b.w / 2 : b.x,
         // Canvas 'middle' sits 1px above where a textarea line box puts the glyphs.
-        (s.children?.length
-          ? b.y + 4 + (i + 0.5) * LINE
-          : b.y + b.h / 2 + (i - (lines.length - 1) / 2) * LINE) + 1,
-      ),
-    );
+        b.y + b.h / 2 + (i - (lines.length - 1) / 2) * LINE + 1,
+      );
+    });
   }
 }
 
@@ -318,13 +426,11 @@ export function draw(
   ctx.setTransform(scale, 0, 0, scale, view.x * ratio, view.y * ratio);
   ctx.lineWidth = 2;
   ctx.lineCap = ctx.lineJoin = 'round';
-  ctx.font = `${FONT}px 'JetBrains Mono'`;
   ctx.textBaseline = 'middle';
   paint(
     ctx,
     shapes,
     colors.ink,
-    scale,
     {
       x: -view.x / view.zoom,
       y: -view.y / view.zoom,
@@ -344,19 +450,14 @@ export function draw(
     if (s === one && s.type !== 'text') continue;
     const b = bounds(s);
     ctx.beginPath();
-    ctx.roundRect(b.x - 4, b.y - 4, b.w + 8, b.h + 8, 4);
+    ctx.rect(b.x - 4, b.y - 4, b.w + 8, b.h + 8);
     ctx.stroke();
   }
   if (one)
     for (const f of handles(one)) {
+      const r = 3.5 / view.zoom;
       ctx.beginPath();
-      ctx.arc(
-        one.x + f.x * one.w,
-        one.y + f.y * one.h,
-        4 / view.zoom,
-        0,
-        Math.PI * 2,
-      );
+      ctx.rect(one.x + f.x * one.w - r, one.y + f.y * one.h - r, 2 * r, 2 * r);
       ctx.fill();
       ctx.stroke();
     }

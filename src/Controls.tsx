@@ -10,7 +10,7 @@ export function Controls(p: {
   onRedo: () => void;
 }) {
   return (
-    <div className={`${PANEL} bottom-3 left-3`}>
+    <div className={`${PANEL} bottom-3 right-3`}>
       <button
         className={PANEL_BUTTON}
         title="Zoom out (Ctrl+-)"
